@@ -2,9 +2,9 @@
 
 A local-first task board for project folders. A project is a folder you
 register with the plugin; its tasks live in a plain `TaskBoard.md` beside the
-code. A browser UI gives you To Do / In Progress / Done columns with comments,
-and an MCP server lets Magpie or any other MCP client read and update the same
-file.
+code. A browser UI gives you Awaiting Confirmation / To Do / In Progress columns
+with comments, and an MCP server lets Magpie or any other MCP client read and
+update the same file.
 
 The repository ships two Magpie integrations that share the same `TaskBoard.md`
 files: a **sidebar page** (a provider plugin that starts a local service) and a
@@ -18,8 +18,9 @@ no install-time hook, so each install is one command; both are covered below.
   add a project by its absolute folder path, and removing one only unregisters
   it — the board file is never deleted.
 - **A task board page in Magpie's sidebar** (Plugins → Task Board), with a
-  left rail (project list), To Do / In Progress / Done columns, drag and drop,
-  priorities, descriptions, and comments.
+  left rail (project list), 待确认 / 待办 / 进行中 (Awaiting Confirmation /
+  To Do / In Progress) columns, drag and drop, priorities, descriptions, and
+  comments.
 - **An all-tasks board.** The page opens on 所有任务, which merges every
   project's board into one. Cards name their project; a task created there
   asks which project it belongs to, and choosing a project narrows the board.
@@ -28,10 +29,11 @@ no install-time hook, so each install is one command; both are covered below.
   following live theme changes. UI text is set in Inter for Latin and
   思源黑体 (Noto Sans SC) for Chinese, both bundled under the SIL OFL.
 - **A standalone web board** at `http://127.0.0.1:8787` for use outside Magpie.
-- **An MCP server over HTTP** at `http://127.0.0.1:3478/mcp` with nine tools:
-  list and register projects, read a board, list/create/update/move/delete
-  tasks, and add/delete comments. A stdio entry remains for command-only
-  clients.
+- **An MCP server over HTTP** at `http://127.0.0.1:3478/mcp` with ten tools:
+  list and register projects, read a board, create/edit/delete tasks, add
+  comments, and three intent tools (`start_task`,
+  `request_confirmation`, `complete_task`) that move a task through the
+  workflow for agents. A stdio entry remains for command-only clients.
 - **A Library plugin** whose import registers the MCP server in Magpie and
   writes it into the agents you choose.
 - **An agent skill** at `skills/taskboard/SKILL.md` so agents know when and how
@@ -253,15 +255,45 @@ an error asking for one.
 
 | Tool | Purpose |
 | --- | --- |
-| `list_projects` | List projects and their task counts |
-| `get_board` | Read one board grouped into the three columns, including comments |
+| `list_projects` | List projects and their task counts (`confirm`, `todo`, `in-progress`, `total`) |
+| `get_board` | Read one board grouped into the three columns (`confirm`, `todo`, `in-progress`), including comments |
 | `create_project` | Register a folder (`directory` required, absolute; `name` optional; creates the folder and board if missing) |
-| `create_task` | Add a task (`title`, `description`, `status`, `priority`) |
-| `update_task` | Edit title/description/status/priority |
-| `move_task` | Move to a column, optionally at a zero-based position |
-| `delete_task` | Delete a task and its comments |
+| `create_task` | Add a task (`title`, `description`, `priority`); every new task starts in To Do, and there is no `status` argument |
+| `update_task` | Edit an existing task's title, description, or priority; there is no `status` argument |
 | `add_comment` | Append a comment to a task |
-| `delete_comment` | Remove one comment |
+| `delete_task` | Delete a task and its comments; use it when the user asks to drop a task |
+| `start_task` | Start work: To Do → In Progress (a no-op when already In Progress); a 待确认 task moves only with `userConfirmed: true`, after the user confirmed |
+| `request_confirmation` | Ask the human to decide: To Do/In Progress → 待确认; `question` is required and recorded as a comment |
+| `complete_task` | Finish delivered work: In Progress → the task is deleted; `summary` is optional and only echoed in the result; rejected from To Do ("start it first") and from 待确认 ("waiting for the user's confirmation") |
+
+The columns are `confirm` (待确认, the first column: a blocking gate that needs
+a human decision before work can continue), `todo` (待办), and `in-progress`
+(进行中). **Agents do not write those values.** The MCP surface is a state
+machine: agents say what they intend and the program performs the transition.
+`move_task` no longer exists, `create_task`/`update_task` take no `status`, and
+`delete_comment` is not an agent tool: agents append comments, the user removes
+them on the board.
+
+| You want | Call | Result |
+| --- | --- | --- |
+| begin work | `start_task` | 待办 → 进行中 (no-op if already there) |
+| resume after the user confirmed | `start_task` with `userConfirmed: true` | 待确认 → 进行中 |
+| ask for a decision | `request_confirmation` with `question` | 待办/进行中 → 待确认, the question recorded as a comment |
+| finish delivered work | `complete_task` | 进行中 → deleted |
+
+`confirm` is never a "done, please review/sign off" state, and completed work
+is deleted rather than parked somewhere; finished work never enters 待确认.
+Waiting in 待确认 does not lock the task: while it waits, its comments can be
+read, added, and deleted, and its title/description/priority can be edited
+(the agent may need to analyse the comments). Only the user's confirmation lets
+it leave, via `start_task` with `userConfirmed: true`; without that flag the
+call is an error.
+
+For example: `request_confirmation` with
+`{"project":"stock","taskId":"TASK-1","question":"Which date should we launch on?"}`,
+then after the user answers, `start_task` with
+`{"taskId":"TASK-1","userConfirmed":true}`, and when the work is delivered,
+`complete_task` with `{"taskId":"TASK-1","summary":"Shipped the launch post"}`.
 
 Invalid input and missing tasks come back as MCP tool results with
 `isError: true`, not as protocol errors, so an agent can read and correct them.
@@ -273,12 +305,22 @@ Invalid input and missing tasks come back as MCP tool results with
 
 Optional intro notes stay above the first column.
 
-## To Do
+## Awaiting Confirmation
 
-### Write the launch post
+### Confirm the launch date
 - id: `TASK-1`
 - priority: high
 - created: 2026-12-08T05:36:07.859Z
+- updated: 2026-12-08T05:36:07.859Z
+
+Waiting on a human decision before work can continue.
+
+## To Do
+
+### Write the launch post
+- id: `TASK-2`
+- priority: high
+- created: 2026-12-08T05:37:26.785Z
 - updated: 2026-12-08T05:37:26.785Z
 
 Short post for the changelog.
@@ -290,16 +332,19 @@ Short post for the changelog.
 
 ## In Progress
 
-## Done
 ```
 
-Column headings are authoritative: `## To Do`, `## In Progress`, and
-`## Done` (aliases `Todo`, `Doing`, `WIP`, `Completed` are accepted). New tasks
-default to To Do. `id`, `created`, and `updated` are written automatically;
+Column headings are authoritative: `## Awaiting Confirmation`, `## To Do`, and
+`## In Progress` (aliases such as `Confirm`, `Needs confirmation`, `Todo`,
+`Doing`, `WIP`, and `待确认` are accepted). New tasks default to To Do.
 IDs are `TASK-1`, `TASK-2`, … and restart at 1 for every board; a board
 without TASK ids is renumbered on its next write. `priority` is optional.
 Unknown metadata lines such as
 `- estimate: 2d` are preserved.
+
+A legacy `## Done` / `## Completed` section is not a column: the one-time board
+migration (at service start and when a project is added) deletes that section
+and its tasks, then rewrites the file with the three columns.
 
 Comments are list items under `#### Comments`, with an ISO timestamp in bold
 after the dash. The board UI and MCP server write this canonical form; files
@@ -322,6 +367,10 @@ The UI is served by the same Node process and uses this JSON API:
 | `POST` | `/api/tasks/:taskId/comments?project=<id>` | `{ body }` |
 | `DELETE` | `/api/tasks/:taskId/comments/:commentId?project=<id>` | Delete a comment |
 | `GET` | `/api/health` | Liveness check |
+
+This API is the human surface: the web board can move and edit tasks between any
+columns, because the human is the authority. The intent tools above are the
+agent surface on top of the same store.
 
 The UI server binds to `127.0.0.1` by default. It is a local single-user tool;
 there is no authentication, so do not expose it to an untrusted network.
